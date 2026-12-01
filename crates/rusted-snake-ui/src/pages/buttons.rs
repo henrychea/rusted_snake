@@ -26,11 +26,7 @@ impl Root {
                 .into_any_element();
         };
 
-        let header = self.page_header(
-            "Buttons",
-            "Click a button to change what it does. Changes are saved in the mouse's own memory.",
-            "icons/buttons.svg",
-        );
+        let header = self.device_header(&device, cx);
         let mut page = div()
             .flex()
             .flex_col()

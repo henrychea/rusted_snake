@@ -17,5 +17,6 @@ serde_json.workspace = true
 crossbeam-channel.workspace = true
 chrono.workspace = true
 libc.workspace = true
+alsa.workspace = true
 dbus.workspace = true
 log.workspace = true

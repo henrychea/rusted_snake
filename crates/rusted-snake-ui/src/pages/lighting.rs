@@ -4,7 +4,7 @@
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Div, FontWeight, Window, div, px};
 
-use crate::app::{ColorTarget, LightingSource, Root};
+use crate::app::{ColorTarget, LightingSource, Page, Root};
 use crate::theme;
 use crate::widgets;
 use crate::widgets::OnPress;
@@ -34,18 +34,56 @@ impl Root {
             .p(px(28.))
             .pb(px(44.))
             .max_w(px(1220.))
-            .w_full()
-            .child(self.page_header(
-                "Lighting",
-                "Colours, effects and brightness for every zone.",
-                "icons/lighting.svg",
-            ))
-            .child(self.lighting_tabs(cx));
+            .w_full();
         if self.lighting.source == LightingSource::OpenRgb {
-            return page.child(self.openrgb_lighting(cx)).into_any_element();
+            let back = div()
+                .flex()
+                .items_center()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .h(px(30.))
+                        .px(px(10.))
+                        .rounded(px(8.))
+                        .bg(theme::surface())
+                        .border_1()
+                        .border_color(theme::border())
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme::muted())
+                        .cursor_pointer()
+                        .hover(|style| {
+                            style
+                                .bg(theme::surface_raised())
+                                .border_color(theme::border_strong())
+                                .text_color(theme::text())
+                        })
+                        .on_press(cx.listener(|this, _, _, cx| {
+                            this.set_page(Page::Devices, cx);
+                        }))
+                        .child("← All Devices"),
+                );
+            return page
+                .child(back)
+                .child(self.page_header(
+                    "OpenRGB Lighting",
+                    "Control non-Razer RGB devices through the OpenRGB SDK.",
+                    "icons/lighting.svg",
+                ))
+                .child(self.lighting_tabs(cx))
+                .child(self.openrgb_lighting(cx))
+                .into_any_element();
         }
         let Some(device) = self.current_device().cloned() else {
             return page
+                .child(self.page_header(
+                    "Lighting",
+                    "Colours, effects and brightness for every zone.",
+                    "icons/lighting.svg",
+                ))
+                .child(self.lighting_tabs(cx))
                 .child(widgets::empty_state(
                     "icons/lighting.svg",
                     "No device selected",
@@ -53,6 +91,9 @@ impl Root {
                 ))
                 .into_any_element();
         };
+        page = page
+            .child(self.device_header(&device, cx))
+            .child(self.lighting_tabs(cx));
 
         if let Some(brightness) = device.brightness.or(self.lighting.brightness) {
             let preview = self.lighting.brightness.unwrap_or(brightness);

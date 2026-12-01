@@ -2,16 +2,219 @@
 // Copyright (C) 2026 Henry Chea
 
 use std::io::Read;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use anyhow::{Result, anyhow, bail};
+use rusted_snake_core::paths;
+use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AudioSource {
     pub id: String,
     pub label: String,
+}
+
+const LEVIATHAN_RULE: &str = "monitor.alsa.rules = [\n  {\n    matches = [ { device.name = \"~alsa_card.usb-Razer_Razer_Leviathan_V2_X*\" } ]\n    actions = { update-props = { api.alsa.soft-mixer = true } }\n  }\n]\n";
+
+pub fn leviathan_detected() -> Result<bool> {
+    Ok(leviathan_card()?.is_some())
+}
+
+pub fn leviathan_soft_volume_configured() -> bool {
+    soft_volume_config_path()
+        .ok()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .is_some_and(|contents| {
+            contents.contains("alsa_card.usb-Razer_Razer_Leviathan_V2_X*")
+                && contents.contains("api.alsa.soft-mixer = true")
+        })
+}
+
+pub fn apply_leviathan_soft_volume() -> Result<()> {
+    // shortcut: set PCM 1 on demand; add a udev rule if the device resets it after reconnect.
+    let (card_name, card_index) =
+        leviathan_card()?.ok_or_else(|| anyhow!("Razer Leviathan V2 X is not connected"))?;
+    let sink = leviathan_sink(&card_name)?
+        .ok_or_else(|| anyhow!("Razer Leviathan V2 X has no active playback profile"))?;
+    ensure_pcm1_control(card_index)?;
+
+    install_leviathan_rule()?;
+    run_pactl(&["set-sink-volume".into(), sink, "10%".into()])?;
+    let restart = Command::new("systemctl")
+        .args(["--user", "restart", "wireplumber"])
+        .output()
+        .map_err(|error| anyhow!("could not restart WirePlumber: {error}"))?;
+    if !restart.status.success() {
+        bail!(
+            "could not restart WirePlumber: {}",
+            String::from_utf8_lossy(&restart.stderr).trim()
+        );
+    }
+
+    // Keep the sink low across the restart, raise the hardware control, then
+    // leave the speaker at normal full volume.
+    let sink = wait_for_leviathan_sink(&card_name)?;
+    run_pactl(&["set-sink-volume".into(), sink.clone(), "10%".into()])?;
+    set_pcm1_max(card_index)?;
+    run_pactl(&["set-sink-volume".into(), sink, "100%".into()])?;
+    Ok(())
+}
+
+fn alsa_mixer(card: u32) -> Result<alsa::mixer::Mixer> {
+    alsa::mixer::Mixer::new(&format!("hw:{card}"), false)
+        .map_err(|error| anyhow!("could not open the Leviathan ALSA mixer: {error}"))
+}
+
+fn pcm1_control<'a>(mixer: &'a alsa::mixer::Mixer) -> Result<alsa::mixer::Selem<'a>> {
+    // The Leviathan exposes two controls named PCM; the speaker level is PCM 1.
+    // Never fall back to PCM index 0.
+    let control = mixer
+        .find_selem(&alsa::mixer::SelemId::new("PCM", 1))
+        .ok_or_else(|| anyhow!("the kernel did not expose the Leviathan PCM 1 mixer control"))?;
+    if !control.has_playback_volume() {
+        bail!("the Leviathan PCM 1 mixer control has no playback volume");
+    }
+    Ok(control)
+}
+
+fn ensure_pcm1_control(card: u32) -> Result<()> {
+    let mixer = alsa_mixer(card)?;
+    pcm1_control(&mixer).map(|_| ())
+}
+
+fn set_pcm1_max(card: u32) -> Result<()> {
+    let mixer = alsa_mixer(card)?;
+    let control = pcm1_control(&mixer)?;
+    let (_, max) = control.get_playback_volume_range();
+    control
+        .set_playback_volume_all(max)
+        .map_err(|error| anyhow!("could not set the Leviathan PCM 1 volume: {error}"))
+}
+
+fn leviathan_card() -> Result<Option<(String, u32)>> {
+    let cards = pactl_list("cards")?;
+    let card = cards
+        .as_array()
+        .ok_or_else(|| anyhow!("pactl returned an invalid card list"))?
+        .iter()
+        .find(|card| is_leviathan_card(card));
+    let Some(card) = card else {
+        return Ok(None);
+    };
+    let card_name = card["name"]
+        .as_str()
+        .ok_or_else(|| anyhow!("Leviathan card has no name"))?
+        .to_string();
+    let card_number = card["properties"]["api.alsa.card"]
+        .as_str()
+        .and_then(|number| number.parse::<u32>().ok())
+        .ok_or_else(|| anyhow!("could not read the Leviathan ALSA card number"))?;
+    Ok(Some((card_name, card_number)))
+}
+
+fn is_leviathan_card(card: &Value) -> bool {
+    let properties = &card["properties"];
+    is_usb_id(properties["device.vendor.id"].as_str(), "1532")
+        && is_usb_id(properties["device.product.id"].as_str(), "054a")
+}
+
+fn is_usb_id(value: Option<&str>, expected: &str) -> bool {
+    value.is_some_and(|value| {
+        value
+            .trim_start_matches("0x")
+            .eq_ignore_ascii_case(expected)
+    })
+}
+
+fn leviathan_sink(card_name: &str) -> Result<Option<String>> {
+    let sinks = pactl_list("sinks")?;
+    Ok(sinks
+        .as_array()
+        .ok_or_else(|| anyhow!("pactl returned an invalid sink list"))?
+        .iter()
+        .find(|sink| sink["properties"]["device.name"] == card_name)
+        .and_then(|sink| sink["name"].as_str())
+        .map(str::to_string))
+}
+
+/// WirePlumber needs a moment to bring the sink back after a restart.
+fn wait_for_leviathan_sink(card_name: &str) -> Result<String> {
+    const RETRY: Duration = Duration::from_millis(250);
+    const TIMEOUT: Duration = Duration::from_secs(10);
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let failure = match leviathan_sink(card_name) {
+            Ok(Some(sink)) => return Ok(sink),
+            Ok(None) => "the Leviathan sink is not listed".to_string(),
+            Err(error) => error.to_string(),
+        };
+        if Instant::now() >= deadline {
+            bail!(
+                "Razer Leviathan V2 X output did not return within {}s: {failure}",
+                TIMEOUT.as_secs()
+            );
+        }
+        thread::sleep(RETRY);
+    }
+}
+
+fn install_leviathan_rule() -> Result<()> {
+    let path = soft_volume_config_path()?;
+    match std::fs::read_to_string(&path) {
+        Ok(contents)
+            if contents.contains("alsa_card.usb-Razer_Razer_Leviathan_V2_X*")
+                && contents.contains("api.alsa.soft-mixer = true") =>
+        {
+            Ok(())
+        }
+        Ok(_) => bail!("{} already exists and was not changed", path.display()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            paths::write_atomic(&path, LEVIATHAN_RULE)?;
+            Ok(())
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn soft_volume_config_path() -> Result<PathBuf> {
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+        .ok_or_else(|| anyhow!("could not find the user config directory"))?;
+    Ok(config.join("wireplumber/wireplumber.conf.d/51-razer-leviathan-soft-volume.conf"))
+}
+
+fn pactl_list(kind: &str) -> Result<Value> {
+    let output = Command::new("pactl")
+        .args(["--format=json", "list", kind])
+        .output()
+        .map_err(|error| anyhow!("could not run pactl: {error}"))?;
+    if !output.status.success() {
+        bail!(
+            "pactl list {kind} failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+
+fn run_pactl(args: &[String]) -> Result<()> {
+    let output = Command::new("pactl")
+        .args(args)
+        .output()
+        .map_err(|error| anyhow!("could not run pactl: {error}"))?;
+    if !output.status.success() {
+        bail!(
+            "pactl failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(())
 }
 
 /// Sources offered by PipeWire/PulseAudio, including monitor sources for what is playing.

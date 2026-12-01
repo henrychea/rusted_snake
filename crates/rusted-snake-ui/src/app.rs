@@ -47,6 +47,12 @@ impl Page {
         Page::Settings,
     ];
 
+    pub const TOP_LEVEL: [Page; 3] = [Page::Devices, Page::Macros, Page::Settings];
+
+    pub fn is_device_page(self) -> bool {
+        matches!(self, Page::Buttons | Page::Performance | Page::Lighting)
+    }
+
     pub fn parse(value: &str) -> Option<Self> {
         match value.to_ascii_lowercase().as_str() {
             "devices" => Some(Self::Devices),
@@ -356,6 +362,9 @@ pub struct Root {
     pub capture_focus: FocusHandle,
     pub capture: Option<CaptureTarget>,
     pub audio_sources: Vec<AudioSource>,
+    pub leviathan_detected: bool,
+    pub leviathan_soft_volume_configured: bool,
+    pub leviathan_audio_error: Option<String>,
     pub backups: Vec<BackupEntry>,
     pub software_active: HashMap<String, SoftwareEffect>,
     last_device_ids: Vec<String>,
@@ -403,6 +412,9 @@ impl Root {
             capture_focus,
             capture: None,
             audio_sources: Vec::new(),
+            leviathan_detected: false,
+            leviathan_soft_volume_configured: false,
+            leviathan_audio_error: None,
             backups: Vec::new(),
             software_active: HashMap::new(),
             last_device_ids: Vec::new(),
@@ -417,6 +429,7 @@ impl Root {
         root.reload_macro_engine();
         root.backend.send(Command::RefreshDevices);
         root.backend.send(Command::RefreshAudioSources);
+        root.backend.send(Command::RefreshLeviathanAudio);
         root.backend.send(Command::ListBackups);
         let task = cx.spawn(async move |this, cx| {
             loop {
@@ -462,21 +475,69 @@ impl Root {
         cx.notify();
     }
 
+    pub fn device_tabs(device: &DeviceSnapshot) -> Vec<Page> {
+        let mut tabs = Vec::with_capacity(3);
+        let is_mouse = device.kind == rusted_snake_core::DeviceKind::Mouse;
+        if is_mouse || device.onboard.is_some() {
+            tabs.push(Page::Buttons);
+        }
+        if is_mouse || device.dpi.is_some() || device.poll_rate.is_some() || device.onboard.is_some() {
+            tabs.push(Page::Performance);
+        }
+        tabs.push(Page::Lighting);
+        tabs
+    }
+
+    pub fn default_device_page(device: &DeviceSnapshot) -> Page {
+        Self::device_tabs(device)
+            .into_iter()
+            .next()
+            .unwrap_or(Page::Lighting)
+    }
+
     pub fn select_device(&mut self, id: String, cx: &mut Context<Self>) {
-        if self.selected.as_deref() == Some(id.as_str()) {
-            self.page = Page::Buttons;
-            self.runtime.remember_page(Page::Buttons);
-            cx.notify();
+        self.prepare_device(&id, cx);
+        self.lighting.source = LightingSource::OpenRazer;
+        let next_page = self
+            .devices
+            .iter()
+            .find(|device| device.id == id)
+            .map(|device| {
+                let tabs = Self::device_tabs(device);
+                if self.page.is_device_page() && tabs.contains(&self.page) {
+                    self.page
+                } else {
+                    Self::default_device_page(device)
+                }
+            })
+            .unwrap_or(Page::Lighting);
+        self.page = next_page;
+        self.runtime.remember_page(next_page);
+        if next_page == Page::Buttons {
+            self.request_onboard();
+        }
+        cx.notify();
+    }
+
+    pub fn open_openrgb(&mut self, cx: &mut Context<Self>) {
+        self.lighting.source = LightingSource::OpenRgb;
+        self.page = Page::Lighting;
+        self.runtime.remember_page(Page::Lighting);
+        self.refresh_openrgb(cx);
+        cx.notify();
+    }
+
+    /// Make a device current without leaving the Devices page.
+    fn prepare_device(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.selected.as_deref() == Some(id) {
             return;
         }
-        self.selected = Some(id.clone());
-        self.settings.selected_device = Some(id.clone());
+        self.selected = Some(id.to_string());
+        self.settings.selected_device = Some(id.to_string());
         let _ = self.settings.save();
         self.onboard = OnboardUi::default();
         self.performance = PerformanceUi::default();
         self.reset_lighting_device_state();
-        self.page = Page::Buttons;
-        self.runtime.remember_page(Page::Buttons);
         self.request_onboard();
         if let Some(device) = self.devices.iter().find(|device| device.id == id).cloned() {
             self.init_device_ui(&device);
@@ -645,6 +706,15 @@ impl Root {
             Event::Status { message, error } => self.show_toast(message, error, cx),
             Event::AudioSources(sources) => {
                 self.audio_sources = sources;
+            }
+            Event::LeviathanAudio {
+                detected,
+                configured,
+                error,
+            } => {
+                self.leviathan_detected = detected;
+                self.leviathan_soft_volume_configured = configured;
+                self.leviathan_audio_error = error;
             }
             Event::MacroStatus(status) => {
                 self.macro_ui.status = status;
@@ -1758,7 +1828,7 @@ impl Root {
 
     fn sidebar(&self, cx: &mut Context<Self>) -> Div {
         let mut nav = div().flex().flex_col().gap_1();
-        for page in Page::ALL {
+        for page in Page::TOP_LEVEL {
             let active = self.page == page;
             let mut item = div()
                 .flex()
@@ -1814,7 +1884,8 @@ impl Root {
             );
         } else {
             for device in &self.devices {
-                let active = self.selected.as_deref() == Some(device.id.as_str());
+                let active = self.page.is_device_page()
+                    && self.selected.as_deref() == Some(device.id.as_str());
                 let id = device.id.clone();
                 device_list = device_list.child(
                     div()

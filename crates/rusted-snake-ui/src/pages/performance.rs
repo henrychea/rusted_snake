@@ -33,11 +33,7 @@ impl Root {
             .pb(px(44.))
             .max_w(px(1220.))
             .w_full()
-            .child(self.page_header(
-                "Performance",
-                "Tune the sensor, DPI stages and report rate.",
-                "icons/performance.svg",
-            ));
+            .child(self.device_header(&device, cx));
 
         let max_dpi = device
             .dpi

@@ -115,6 +115,10 @@ impl OpenRazer {
                 .try_call::<_, (String,)>(&path, "razer.device.misc", "getFirmware", ())
                 .map(|(value,)| value)
                 .unwrap_or_default();
+            snapshot.image_url = self
+                .try_call::<_, (String,)>(&path, "razer.device.misc", "getDeviceImage", ())
+                .map(|(value,)| value)
+                .unwrap_or_default();
             if let Some((ids,)) =
                 self.try_call::<_, (Vec<i32>,)>(&path, "razer.device.misc", "getVidPid", ())
                 && ids.len() >= 2

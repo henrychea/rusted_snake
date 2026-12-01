@@ -84,6 +84,8 @@ pub enum Command {
     },
     ListBackups,
     RefreshAudioSources,
+    RefreshLeviathanAudio,
+    ApplyLeviathanSoftVolume,
     ReloadMacros(Vec<MacroDef>),
     ListOpenRgbDevices,
     ApplyOpenRgb(OpenRgbApply),
@@ -120,6 +122,11 @@ pub enum Event {
         error: bool,
     },
     AudioSources(Vec<AudioSource>),
+    LeviathanAudio {
+        detected: bool,
+        configured: bool,
+        error: Option<String>,
+    },
     MacroStatus(EngineStatus),
     Backups(Vec<BackupEntry>),
     SoftwareEffect {
@@ -442,6 +449,14 @@ impl Backend {
                 let sources = audio::sources();
                 self.send_event(Event::AudioSources(sources));
             }
+            Command::RefreshLeviathanAudio => self.refresh_leviathan_audio(),
+            Command::ApplyLeviathanSoftVolume => {
+                self.report(
+                    audio::apply_leviathan_soft_volume(),
+                    "Volume fix applied. The speaker is at normal full volume.".into(),
+                );
+                self.refresh_leviathan_audio();
+            }
             Command::ReloadMacros(macros) => {
                 self.macro_engine.reload(macros);
                 self.emit_macro_status();
@@ -480,6 +495,22 @@ impl Backend {
         match &self.client {
             Some(client) => f(client),
             None => Err(anyhow!("OpenRazer is not connected")),
+        }
+    }
+
+    fn refresh_leviathan_audio(&self) {
+        let configured = audio::leviathan_soft_volume_configured();
+        match audio::leviathan_detected() {
+            Ok(detected) => self.send_event(Event::LeviathanAudio {
+                detected,
+                configured,
+                error: None,
+            }),
+            Err(error) => self.send_event(Event::LeviathanAudio {
+                detected: false,
+                configured,
+                error: Some(error.to_string()),
+            }),
         }
     }
 

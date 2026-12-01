@@ -569,7 +569,9 @@ pub fn slider_with_commit(
             callback_down(stepped, window, cx);
         })
         .on_mouse_move(move |event, window, cx| {
-            if !dragging_move.get() {
+            // The element is rebuilt on every on_change, which resets the
+            // per-render dragging cell. The pointer button state survives.
+            if !dragging_move.get() && !event.dragging() {
                 return;
             }
             let bounds = bounds_for_move.get();
@@ -587,81 +589,87 @@ pub fn slider_with_commit(
             last_move.set(stepped);
             callback_move(stepped, window, cx);
         })
+        // Commit on release even when a mid-drag rebuild reset the cell:
+        // last holds the value of the most recent move or click.
         .on_mouse_up(MouseButton::Left, move |_, window, cx| {
-            if dragging_up.replace(false) {
-                commit_up(last_up.get(), window, cx);
-            }
+            dragging_up.set(false);
+            commit_up(last_up.get(), window, cx);
         })
         .on_mouse_up_out(MouseButton::Left, move |_, window, cx| {
-            if dragging_up_out.replace(false) {
-                commit_up_out(last_up_out.get(), window, cx);
-            }
+            dragging_up_out.set(false);
+            commit_up_out(last_up_out.get(), window, cx);
         })
-        .child(canvas(
-            move |bounds, _, _| {
-                bounds_for_paint.set(bounds);
-                bounds
-            },
-            move |bounds, _, window, _| {
-                let track_height = px(6.);
-                let track = Bounds {
-                    origin: point(
-                        bounds.origin.x,
-                        bounds.origin.y + (bounds.size.height - track_height) * 0.5,
-                    ),
-                    size: size(bounds.size.width, track_height),
-                };
-                window.paint_quad(quad(
-                    track,
-                    px(3.),
-                    theme::surface_hover(),
-                    px(0.),
-                    transparent_black(),
-                    BorderStyle::default(),
-                ));
-                let filled = Bounds {
-                    size: size(bounds.size.width * fraction, track_height),
-                    ..track
-                };
-                if fraction > 0.0 {
+        // The canvas has no intrinsic size, so without an explicit width it
+        // lays out at 0 px and paints no track or fill.
+        .child(
+            canvas(
+                move |bounds, _, _| {
+                    bounds_for_paint.set(bounds);
+                    bounds
+                },
+                move |bounds, _, window, _| {
+                    let track_height = px(6.);
+                    let track = Bounds {
+                        origin: point(
+                            bounds.origin.x,
+                            bounds.origin.y + (bounds.size.height - track_height) * 0.5,
+                        ),
+                        size: size(bounds.size.width, track_height),
+                    };
                     window.paint_quad(quad(
-                        filled,
+                        track,
                         px(3.),
+                        theme::border_strong(),
+                        px(0.),
+                        transparent_black(),
+                        BorderStyle::default(),
+                    ));
+                    let filled = Bounds {
+                        size: size(bounds.size.width * fraction, track_height),
+                        ..track
+                    };
+                    if fraction > 0.0 {
+                        window.paint_quad(quad(
+                            filled,
+                            px(3.),
+                            color,
+                            px(0.),
+                            transparent_black(),
+                            BorderStyle::default(),
+                        ));
+                    }
+                    let knob_size = px(14.);
+                    let knob = Bounds {
+                        origin: point(
+                            bounds.origin.x + bounds.size.width * fraction - knob_size * 0.5,
+                            bounds.origin.y + (bounds.size.height - knob_size) * 0.5,
+                        ),
+                        size: size(knob_size, knob_size),
+                    };
+                    window.paint_quad(quad(
+                        knob,
+                        px(7.),
                         color,
                         px(0.),
                         transparent_black(),
                         BorderStyle::default(),
                     ));
-                }
-                let knob_size = px(14.);
-                let knob = Bounds {
-                    origin: point(
-                        bounds.origin.x + bounds.size.width * fraction - knob_size * 0.5,
-                        bounds.origin.y + (bounds.size.height - knob_size) * 0.5,
-                    ),
-                    size: size(knob_size, knob_size),
-                };
-                window.paint_quad(quad(
-                    knob,
-                    px(7.),
-                    color,
-                    px(0.),
-                    transparent_black(),
-                    BorderStyle::default(),
-                ));
-                window.paint_quad(quad(
-                    Bounds {
-                        origin: point(knob.origin.x + px(4.), knob.origin.y + px(4.)),
-                        size: size(px(6.), px(6.)),
-                    },
-                    px(3.),
-                    theme::white_soft(0.75),
-                    px(0.),
-                    transparent_black(),
-                    BorderStyle::default(),
-                ));
-            },
-        ))
+                    window.paint_quad(quad(
+                        Bounds {
+                            origin: point(knob.origin.x + px(4.), knob.origin.y + px(4.)),
+                            size: size(px(6.), px(6.)),
+                        },
+                        px(3.),
+                        theme::white_soft(0.75),
+                        px(0.),
+                        transparent_black(),
+                        BorderStyle::default(),
+                    ));
+                },
+            )
+            .w_full()
+            .h_full(),
+        )
 }
 
 pub fn color_preview(color: rusted_snake_core::Rgb) -> Div {

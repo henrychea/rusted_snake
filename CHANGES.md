@@ -1,5 +1,32 @@
 # Changes
 
+## 1.1.0 — December 2026
+
+### New
+
+- Razer Synapse-style per-device cards on the Devices page: device artwork from OpenRazer
+  (`getDeviceImage`), serial, firmware, battery and capability chips, and the customization
+  tabs the device supports.
+- Per-device workspace tabs. Opening a device shows a header with a back link, a live device
+  summary, and Buttons, Performance and Lighting tabs scoped to that device. The tab set
+  follows the device capabilities, and a direct link to a page keeps its tab.
+- OpenRGB card on the Devices page: lists OpenRGB devices, shows which are supported, and
+  opens the OpenRGB lighting source for a device.
+- Custom devices on the Devices page, listed apart from the OpenRazer devices. The first one
+  is the Razer Leviathan V2 X speaker: **Fix volume** writes the WirePlumber soft-mixer rule,
+  holds the sink low across the restart, sets the hardware PCM 1 control to 100% through the
+  ALSA mixer, then leaves the sink at 100%. A live status shows whether the speaker is
+  detected and whether the soft-mixer rule is in place.
+- `packaging/appimage/build-appimage.sh` builds a self-contained AppImage with the binary,
+  `libasound.so.2` and a minimal `alsa.conf`; the README lists what stays on the host.
+
+### Changed
+
+- Lighting and performance pages follow the selected device and reset their controls when
+  the device changes.
+- Shared widgets and card layout updated so the device rail, chips, sliders and status rows
+  match the new per-device layout.
+
 ## 1.0.0 — November 2026
 
 A complete rewrite in Rust with [GPUI](https://gpui.rs). The Java/JavaFX application and

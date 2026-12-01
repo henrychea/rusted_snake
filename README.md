@@ -110,9 +110,10 @@ a signal — never wallpaper.
 - [OpenRazer](https://openrazer.github.io/) with `openrazer-daemon` running and your user in
   the `openrazer` group.
 - Rust 1.90+ with Cargo.
-- GPUI build dependencies:
-  - Arch: `base-devel clang pkgconf wayland libxkbcommon vulkan-icd-loader vulkan-headers fontconfig freetype2`
-  - Debian/Ubuntu: `build-essential clang pkg-config libwayland-dev libxkbcommon-dev libvulkan-dev libfontconfig1-dev libfreetype6-dev libx11-dev libxcb1-dev`
+- GPUI and ALSA build dependencies:
+  - Arch: `base-devel clang pkgconf wayland libxkbcommon vulkan-icd-loader vulkan-headers fontconfig freetype2 alsa-lib`
+  - Debian/Ubuntu: `build-essential clang pkg-config libwayland-dev libxkbcommon-dev libvulkan-dev libfontconfig1-dev libfreetype6-dev libx11-dev libxcb1-dev libasound2-dev`
+- ALSA development headers (`alsa/asoundlib.h`) and `pkg-config`, because Rusted Snake calls the ALSA mixer directly.
 - PipeWire or PulseAudio for the audio effect (`parec`, `pactl`). On Arch, `libpulse`
   provides `parec`; on Debian/Ubuntu install `pulseaudio-utils`.
 - Optional: [OpenRGB](https://openrgb.org/) for the OpenRGB lighting tab; the `openrgb`
@@ -181,6 +182,43 @@ Sign out and back in after changing groups. Unplug and replug a mouse if its hid
 already existed before the rule was installed. `./install.sh --with-udev` does the rule
 installation for you.
 
+### AppImage
+
+`packaging/appimage/build-appimage.sh` builds a self-contained
+`dist/Rusted-Snake-x86_64.AppImage` from a clean AppDir. Tool versions are pinned and the
+script works without FUSE; it downloads `linuxdeploy` and `appimagetool` into
+`~/.cache/rusted-snake/appimage` on first use.
+
+```sh
+./packaging/appimage/build-appimage.sh
+./dist/Rusted-Snake-x86_64.AppImage
+```
+
+The AppImage bundles the Rusted Snake binary, `libasound.so.2` and the small client
+libraries linuxdeploy resolves for it (`libxkbcommon`, `libxau`, `libxdmcp`, `libxcb-xkb`).
+The Git checkout is not needed at runtime.
+
+These stay on the host and are **not** bundled:
+
+- the kernel and its drivers (USB, HID, ALSA, DRM);
+- PipeWire/WirePlumber, the `pactl` and `parec` commands, and their libraries;
+- `openrazer-daemon` and its udev rules; `openrgb` for the OpenRGB tab;
+- glibc, `libsystemd`, `libdbus-1`, and the Vulkan/OpenGL graphics drivers.
+
+ALSA configuration is bundled as a minimal `usr/share/alsa/alsa.conf`, and `AppRun`
+exports `ALSA_CONFIG_PATH` to it unless you already set that variable. The file defines
+only `ctl.hw`, which is all `snd_mixer_attach("hw:N")` needs; without any config, alsa-lib
+rejects `hw:N` with `Invalid CTL`. No PCM definitions, `@hooks`, card aliases, UCM data or
+plugin modules are bundled, because Rusted Snake never opens a PCM or a plugin. The trade
+off is that the AppImage ignores `/etc/asound.conf` and `~/.asoundrc` for its mixer call;
+set `ALSA_CONFIG_PATH` yourself if you need them. Kernel ALSA/USB drivers and udev
+permissions stay host requirements.
+
+Helper executables are not bundled on purpose: `pactl`, `parec` and `openrgb` must talk to
+the host's audio server and services, so a bundled copy could drift from the running
+daemon. Install them from your distribution. The AppImage is a packaging path, not a
+sandbox: udev permissions, group membership and OpenRazer setup are unchanged.
+
 <a id="device-support"></a>
 ## ▍ Device support
 
@@ -197,6 +235,7 @@ introspection.
 | Macros | Any Razer evdev keyboard or mouse; trigger list defaults to Naga side buttons plus key capture. Broadly tested with a mouse |
 | Audio-reactive lighting | At least one static-capable zone; colours are per-zone, not per-key |
 | OpenRGB tab | Any controller the `openrgb` command lists, including non-Razer hardware; lighting modes/zones/colour/brightness/speed only |
+| Razer Leviathan V2 X speaker volume | Built-in custom integration on the Devices page (USB `1532:054a`), no OpenRazer support needed. Writes a WirePlumber soft-mixer rule, holds the speaker sink at 10% across the WirePlumber restart, sets hardware PCM 1 (PCM index 1) to 100% through the ALSA mixer, then leaves the sink at 100% |
 
 OpenRazer's `razer.device.binding` and `razer.device.macro` interfaces are not used, so
 keyboard button remapping and OpenRazer's macro recording are not part of this rewrite.
@@ -216,6 +255,7 @@ crates/
   rusted-snake           application entry point
 assets/                  Barlow fonts, mouse art, icons, README artwork
 linux/                   udev rules and desktop entry
+packaging/appimage/      AppImage build script
 install.sh               user/system installer
 vendor/gpui              GPUI 0.2.2 with a Linux tray event-loop patch
 vendor/xattr             xattr 0.2.3 with a libc compatibility patch
@@ -239,6 +279,8 @@ static colours through OpenRazer. Macros grab Razer input devices and inject thr
 - The OpenRGB tab is a command-line bridge, not an SDK client. Each change costs roughly a
   second and it applies static controls, not live software effects.
 - Audio lighting is per-zone, not a per-key matrix animation.
+- The Leviathan V2 X integration is speaker-only and built in. It is not a general
+  arbitrary-device editor, and it needs PipeWire/WirePlumber (`pactl`) and the ALSA mixer.
 - Per-app macro lists, macro recording and the old layout designer are not part of this
   rewrite.
 - Unsaved window state (a macro draft, an open colour picker) is lost when the window is

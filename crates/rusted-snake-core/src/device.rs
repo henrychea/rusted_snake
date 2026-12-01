@@ -120,6 +120,9 @@ pub struct DeviceSnapshot {
     pub battery: Option<BatteryInfo>,
     pub zones: Vec<ZoneSnapshot>,
     pub onboard: Option<OnboardCaps>,
+    /// Product image URL from OpenRazer's `getDeviceImage`, empty when absent.
+    #[serde(default)]
+    pub image_url: String,
     pub has_matrix: bool,
     pub matrix_size: (u32, u32),
 }
